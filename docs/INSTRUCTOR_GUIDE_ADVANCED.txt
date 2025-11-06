@@ -1,0 +1,375 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                                                                              ║
+║   INSTRUCTOR QUICK REFERENCE - ADVANCED INDEX OPTIMIZATION                  ║
+║   "Why didn't my index work?" - The Complete Story                          ║
+║                                                                              ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+═══════════════════════════════════════════════════════════════════════════════
+PREPARATION
+═══════════════════════════════════════════════════════════════════════════════
+
+1. Ensure data loaded:
+   psql -d postgres -c "SELECT COUNT(*) FROM demo_pessoas;"
+
+2. Clean slate (no indexes):
+   DROP INDEX IF EXISTS idx_demo_pessoas_nome;
+   DROP INDEX IF EXISTS idx_demo_pessoas_status_nome_createdat;
+
+3. Our teaching query:
+   SELECT id, nome, email
+   FROM demo_pessoas
+   WHERE nome LIKE 'Tiago%' AND status = 'ativo'
+   ORDER BY created_at DESC
+   LIMIT 10;
+
+═══════════════════════════════════════════════════════════════════════════════
+NARRATIVE ARC
+═══════════════════════════════════════════════════════════════════════════════
+
+This demo answers: "I added an index, why didn't PostgreSQL use it?"
+
+Three acts:
+  ACT 1: No indexes → Full scan + sort
+  ACT 2: Index on nome → "Still doesn't help enough!"
+  ACT 3: Perfect composite → Magic happens!
+
+═══════════════════════════════════════════════════════════════════════════════
+PART 1: NO INDEXES (BASELINE)
+═══════════════════════════════════════════════════════════════════════════════
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, nome, email
+FROM demo_pessoas
+WHERE nome LIKE 'Tiago%' AND status = 'ativo'
+ORDER BY created_at DESC
+LIMIT 10;
+
+Expected plan:
+  Limit
+    → Sort (created_at DESC)
+      → Seq Scan (Filter: nome LIKE AND status =)
+
+Key breakpoints in LLDB:
+  ✓ exec_simple_query
+  ✓ standard_planner
+  ✓ create_seqscan_path
+  ✓ cost_seqscan          ← Note this cost!
+  ✓ create_sort_path      ← Sort is added here
+  ✓ ExecSeqScan
+  ✓ ExecSort
+
+What to emphasize:
+  • "No indexes to help, so PostgreSQL reads everything"
+  • "Finds ~X rows matching filters"
+  • "Sorts all X rows by created_at"
+  • "Takes top 10"
+  • "This is honest work, but not optimal"
+
+LLDB commands:
+  cont                                           # Hit exec_simple_query
+  p query_string                                 # Show query
+  cont; finish                                   # Through pg_parse_query
+  cont                                           # Hit standard_planner
+  cont                                           # Hit cost_seqscan
+  p path->total_cost                             # REMEMBER THIS NUMBER!
+  cont; finish; finish                           # Back to planner
+  p (char*)nodeToString((Node*)result)           # Show plan tree
+  p result->planTree->type                       # Should be T_Limit
+  p result->planTree->lefttree->type             # Should be T_Sort
+  p result->planTree->lefttree->lefttree->type   # Should be T_SeqScan
+  cont; cont                                     # Let it run
+
+═══════════════════════════════════════════════════════════════════════════════
+PART 2: INDEX ON NOME - "WHY DIDN'T IT USE MY INDEX?"
+═══════════════════════════════════════════════════════════════════════════════
+
+CREATE INDEX idx_demo_pessoas_nome ON demo_pessoas (nome);
+ANALYZE demo_pessoas;
+
+Run same query:
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, nome, email
+FROM demo_pessoas
+WHERE nome LIKE 'Tiago%' AND status = 'ativo'
+ORDER BY created_at DESC
+LIMIT 10;
+
+Expected plan (might vary):
+  Limit
+    → Sort (created_at DESC)         ← STILL HERE!
+      → Index Scan on idx_demo_pessoas_nome
+         Index Cond: nome LIKE 'Tiago%'
+         Filter: status = 'ativo'
+
+OR might still be Seq Scan!
+
+Key breakpoints:
+  ✓ standard_planner
+  ✓ create_seqscan_path    ← Still evaluated
+  ✓ create_index_paths     ← NEW: indexes considered
+  ✓ cost_index             ← Cost of index scan
+  ✓ create_sort_path       ← Sort STILL needed!
+
+What to emphasize:
+  • "We HAVE an index now!"
+  • "PostgreSQL considers BOTH seq scan and index scan"
+  • "But the index doesn't solve all problems:"
+  •   - Doesn't help with status = 'ativo' filter
+  •   - Doesn't provide created_at ordering
+  •   - Still needs to sort!
+  • "THIS IS THE KEY TEACHING MOMENT!"
+
+LLDB commands:
+  cont                                   # Hit standard_planner
+  cont                                   # Hit create_seqscan_path
+  p path->total_cost                     # Seq scan cost
+  cont                                   # Hit create_index_paths
+  p rel->indexlist                       # Show available indexes
+  cont                                   # Hit cost_index
+  p path->total_cost                     # Index cost (compare!)
+  cont                                   # Hit create_sort_path
+  # "See? Still need to sort!"
+  finish; finish                         # Back to planner
+  p (char*)nodeToString((Node*)result)   # Show chosen plan
+  cont; cont
+
+Questions for students:
+  Q: "Why do we still have a Sort node?"
+  A: "The index is ordered by nome, not created_at!"
+  
+  Q: "Is the index useless then?"
+  A: "No! It might help find 'Tiago%' faster than scanning all rows,
+      but it's not solving our ORDER BY problem."
+
+═══════════════════════════════════════════════════════════════════════════════
+PART 3: THE PERFECT COMPOSITE INDEX
+═══════════════════════════════════════════════════════════════════════════════
+
+CREATE INDEX idx_demo_pessoas_status_nome_createdat
+    ON demo_pessoas (status, nome text_pattern_ops, created_at DESC);
+ANALYZE demo_pessoas;
+
+Run same query again:
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, nome, email
+FROM demo_pessoas
+WHERE nome LIKE 'Tiago%' AND status = 'ativo'
+ORDER BY created_at DESC
+LIMIT 10;
+
+Expected plan:
+  Limit
+    → Index Scan using idx_demo_pessoas_status_nome_createdat
+       Index Cond: (status = 'ativo') AND (nome ~~ 'Tiago%')
+
+NO SORT NODE! 🎉
+
+Why this index is perfect:
+  1. status first → High selectivity equality filter
+  2. nome text_pattern_ops → Efficient for LIKE 'prefix%'
+  3. created_at DESC → Matches ORDER BY exactly!
+
+Key breakpoints:
+  ✓ standard_planner
+  ✓ create_index_paths     ← Multiple indexes to consider
+  ✓ cost_index             ← Much cheaper now!
+  ✓ ExecIndexScan          ← Direct execution
+
+What to emphasize:
+  • "Now PostgreSQL can walk the index in perfect order!"
+  • "Status='ativo' first → jump to right section"
+  • "Then nome LIKE 'Tiago%' → filter within that section"
+  • "Already sorted DESC by created_at → no sort needed!"
+  • "LIMIT 10 → stop after 10 rows! (early termination)"
+  • "This is 10x-100x faster!"
+
+LLDB commands:
+  cont                                   # Hit standard_planner
+  cont                                   # Hit create_index_paths
+  p rel->indexlist                       # Multiple indexes available
+  cont                                   # Hit cost_index
+  p path->total_cost                     # MUCH cheaper!
+  # Compare with Part 1 cost!
+  finish; finish                         # Back to planner
+  p (char*)nodeToString((Node*)result)   # Show plan
+  p result->planTree->type               # T_Limit
+  p result->planTree->lefttree->type     # T_IndexScan (no T_Sort!)
+  cont                                   # Hit ExecIndexScan
+  p node->ss.ss_currentRelation->rd_rel->relname
+  # Shows which index is used
+  cont
+
+═══════════════════════════════════════════════════════════════════════════════
+COST COMPARISON (Sample numbers - yours will vary)
+═══════════════════════════════════════════════════════════════════════════════
+
+                           Startup    Total      Rows Read    Buffers
+Part 1: No indexes         125.45     145.67     1000         50
+Part 2: Index on nome      0.42       85.23      1000         45
+Part 3: Perfect composite  0.29       5.67       10           3
+
+Improvement: ~96% cost reduction from Part 1 to Part 3!
+
+═══════════════════════════════════════════════════════════════════════════════
+KEY TEACHING POINTS
+═══════════════════════════════════════════════════════════════════════════════
+
+1. INDEX MYTHS DEBUNKED
+   ❌ "Indexes make queries fast" 
+   ✅ "THE RIGHT index makes queries fast"
+   
+   ❌ "Create an index on every WHERE column"
+   ✅ "Design composite indexes that match query patterns"
+
+2. COMPOSITE INDEX DESIGN
+   • Equality filters first (status = 'X')
+   • Then range/pattern filters (nome LIKE 'X%')
+   • Then ordering columns (created_at DESC)
+   • Column order MATTERS!
+
+3. OPERATOR CLASSES
+   • Default btree uses collation
+   • text_pattern_ops optimized for LIKE 'prefix%'
+   • Choose based on query patterns
+   • Show \dC in psql to see all operator classes
+
+4. THE PLANNER IS COST-BASED
+   • Evaluates ALL possible paths
+   • Compares costs
+   • Chooses cheapest (not random!)
+   • Sometimes seq scan IS cheaper (small tables)
+
+5. ORDER BY + INDEX SYNERGY
+   • Index pre-sorted → no sort operation
+   • DESC in index → matches ORDER BY DESC
+   • With LIMIT → early termination (huge win!)
+
+═══════════════════════════════════════════════════════════════════════════════
+INTERACTIVE QUESTIONS FOR STUDENTS
+═══════════════════════════════════════════════════════════════════════════════
+
+After Part 1:
+  Q: "How many rows does PostgreSQL have to look at?"
+  A: "ALL rows (full table scan)"
+  
+  Q: "When does it apply the filters?"
+  A: "During the scan, but still reads all pages"
+
+After Part 2:
+  Q: "Why do we still have a Sort node?"
+  A: "Index ordered by nome, not created_at!"
+  
+  Q: "Why might PostgreSQL ignore our index?"
+  A: "If table is small, seq scan might be cheaper"
+  
+  Q: "What if we created index on created_at instead?"
+  A: "Would help ORDER BY but not the filters!"
+
+After Part 3:
+  Q: "Why is status first in the index?"
+  A: "Highest selectivity → filters most rows first"
+  
+  Q: "What happens if we change LIMIT 10 to LIMIT 1000?"
+  A: "Still fast! Index provides exact order needed"
+  
+  Q: "What if query was ORDER BY created_at ASC?"
+  A: "Our DESC index wouldn't help! Would need new index"
+  
+  Q: "Could we make a covering index?"
+  A: "Yes! Add (status, nome text_pattern_ops, created_at DESC)
+       INCLUDE (id, email) → Index-Only Scan"
+
+═══════════════════════════════════════════════════════════════════════════════
+TROUBLESHOOTING
+═══════════════════════════════════════════════════════════════════════════════
+
+If PostgreSQL still chooses seq scan in Part 3:
+  • Table might be too small
+  • Try: SET enable_seqscan = off; (just for demo!)
+  • Or increase data to ~10,000 rows
+
+If breakpoint doesn't hit:
+  • Make sure to run query AFTER attaching lldb
+  • Check PID hasn't changed
+  • Verify PostgreSQL built with debug symbols
+
+If "no symbol" error:
+  • Function might be inlined
+  • Rebuild with -fno-inline
+  • Or use different breakpoint
+
+═══════════════════════════════════════════════════════════════════════════════
+TIMING
+═══════════════════════════════════════════════════════════════════════════════
+
+Total demo time: ~45-60 minutes
+
+Part 1: 15 minutes
+  • Explain query (2 min)
+  • Show EXPLAIN plan (3 min)
+  • LLDB walkthrough (10 min)
+
+Part 2: 15 minutes  
+  • Create index (2 min)
+  • Show EXPLAIN plan (3 min)
+  • Discuss why still not optimal (5 min)
+  • LLDB walkthrough (5 min)
+
+Part 3: 15 minutes
+  • Explain composite index design (5 min)
+  • Create index and show plan (3 min)
+  • LLDB walkthrough (7 min)
+
+Final comparison: 10 minutes
+  • Side-by-side EXPLAIN outputs
+  • Cost comparison
+  • Q&A
+
+═══════════════════════════════════════════════════════════════════════════════
+BONUS TOPICS (If time permits)
+═══════════════════════════════════════════════════════════════════════════════
+
+1. Index-Only Scans
+   CREATE INDEX ... INCLUDE (id, email);
+   Show visibility map importance
+
+2. Partial Indexes
+   CREATE INDEX ... WHERE status = 'ativo';
+   Smaller, more efficient for specific queries
+
+3. Expression Indexes
+   CREATE INDEX ... ON (LOWER(nome));
+   For case-insensitive searches
+
+4. Index Maintenance
+   REINDEX, VACUUM, statistics
+   Why ANALYZE matters
+
+5. pg_stat_statements
+   Finding queries that need indexes
+
+═══════════════════════════════════════════════════════════════════════════════
+CLEANUP AFTER DEMO
+═══════════════════════════════════════════════════════════════════════════════
+
+-- Drop demo indexes
+DROP INDEX IF EXISTS idx_demo_pessoas_nome;
+DROP INDEX IF EXISTS idx_demo_pessoas_status_nome_createdat;
+
+-- Keep table for next demo or drop
+-- DROP TABLE IF EXISTS demo_pessoas;
+
+═══════════════════════════════════════════════════════════════════════════════
+SLIDES TO PREPARE
+═══════════════════════════════════════════════════════════════════════════════
+
+Slide 1: The Query (with 4 optimization axes highlighted)
+Slide 2: Part 1 Plan (Limit → Sort → Seq Scan)
+Slide 3: Part 2 Plan (Limit → Sort → Index Scan) - "Still not perfect!"
+Slide 4: Part 3 Plan (Limit → Index Scan) - "No sort!"
+Slide 5: Cost Comparison Graph
+Slide 6: Composite Index Design Principles
+Slide 7: Key Takeaways
+
+═══════════════════════════════════════════════════════════════════════════════

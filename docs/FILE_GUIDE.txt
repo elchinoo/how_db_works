@@ -1,0 +1,380 @@
+╔════════════════════════════════════════════════════════════════╗
+║     PostgreSQL v17 Internals - Complete File Guide             ║
+╚════════════════════════════════════════════════════════════════╝
+
+SIMPLE QUERY DEMO FILES ("SELECT 1")
+════════════════════════════════════════════════════════════════
+
+📄 debug.sh
+   Manual step-by-step walkthrough for "SELECT 1"
+   Covers all 8 stages of query execution
+   Heavily commented for teaching
+   🎯 USE: Main demo script for beginners
+
+📄 INSTRUCTOR_GUIDE.txt
+   Quick reference for debug.sh
+   All commands in sequence
+   Essential LLDB commands
+   Teaching points
+   🎯 USE: Keep open during presentation
+
+📄 QUERY_PATH_GUIDE.md
+   Comprehensive visual guide
+   Detailed ASCII diagrams
+   Source file references
+   Experiment ideas
+   🎯 USE: Pre-read before teaching
+
+📄 CHEAT_SHEET.md
+   One-page printable reference
+   Quick command lookup
+   Troubleshooting tips
+   🎯 USE: Print and keep handy
+
+📄 VISUAL_DIAGRAMS.md
+   ASCII art diagrams for whiteboard
+   Data structure evolution
+   Call stack visualization
+   Plan node types
+   🎯 USE: Reference for drawing diagrams
+
+📄 setup_demo.sh
+   Verifies PostgreSQL setup
+   Checks debug symbols
+   Tests connections
+   🎯 USE: Run before each demo
+
+📄 test_query.sh
+   Quick test without debugging
+   Shows query statistics
+   🎯 USE: Verify setup works
+
+COMPLEX QUERY DEMO FILES (Real-world with Indexes)
+════════════════════════════════════════════════════════════════
+
+📄 debug_complex.sh
+   Two-part walkthrough: with/without indexes
+   Shows cost-based optimization
+   Index scan vs sequential scan
+   Performance comparison
+   🎯 USE: Advanced demo for students who understand basics
+
+📄 INSTRUCTOR_GUIDE_COMPLEX.txt
+   Quick reference for debug_complex.sh
+   Breakpoints for both parts
+   Expected costs and times
+   Teaching points for each stage
+   🎯 USE: Keep open during complex demo
+
+📄 VISUAL_COMPARISON.md
+   Side-by-side plan comparison
+   Detailed cost analysis
+   Buffer usage visualization
+   Index structure diagrams
+   When to use indexes
+   🎯 USE: Show on slides or draw on whiteboard
+
+📄 setup_complex_demo.sh
+   Loads demo_pessoas data
+   Shows initial statistics
+   Displays query plan
+   🎯 USE: Run once before complex demo
+
+📄 README_COMPLEX.md
+   Complete guide for complex demo
+   Experiments to try
+   Expected results
+   Troubleshooting
+   Timing guide
+   🎯 USE: Read before presenting complex demo
+
+GENERAL FILES
+════════════════════════════════════════════════════════════════
+
+📄 README.md
+   Main project overview
+   Quick start guide
+   8 stages explained
+   Requirements
+   🎯 USE: Project introduction
+
+📄 runbook.sh
+   Builds PostgreSQL with debug symbols
+   Initializes data directory
+   Configures for debugging
+   🎯 USE: First-time setup
+
+📄 data.sql
+   Creates demo_pessoas table
+   Loads test data
+   🎯 USE: Sample data for complex queries
+
+📄 data_populate.py
+   Python script to generate test data
+   Called by data.sql
+   🎯 USE: Generates realistic demo data
+
+SUGGESTED TEACHING SEQUENCE
+════════════════════════════════════════════════════════════════
+
+SESSION 1: Basics (60 minutes)
+───────────────────────────────────────────────────────────────
+Prerequisites:
+  □ Read: README.md
+  □ Read: QUERY_PATH_GUIDE.md
+  □ Run: setup_demo.sh
+
+Materials:
+  ✓ debug.sh (main script)
+  ✓ INSTRUCTOR_GUIDE.txt (quick ref)
+  ✓ CHEAT_SHEET.md (printed)
+
+Topics:
+  1. Introduction (5 min)
+  2. Parse tree (10 min)
+  3. Query tree (10 min)
+  4. Planning (15 min) ← Most important
+  5. Execution (15 min)
+  6. Q&A (5 min)
+
+SESSION 2: Advanced (90 minutes)
+───────────────────────────────────────────────────────────────
+Prerequisites:
+  □ Completed Session 1
+  □ Read: README_COMPLEX.md
+  □ Read: VISUAL_COMPARISON.md
+  □ Run: setup_complex_demo.sh
+
+Materials:
+  ✓ debug_complex.sh (main script)
+  ✓ INSTRUCTOR_GUIDE_COMPLEX.txt (quick ref)
+  ✓ VISUAL_COMPARISON.md (for slides)
+
+Topics:
+  Part 1: Without Index (40 min)
+    • Sequential scan path
+    • Cost calculation
+    • Sort operation
+    • Buffer usage
+  
+  Part 2: With Index (40 min)
+    • Index scan path
+    • Cost comparison
+    • Early termination
+    • Performance improvement
+  
+  Wrap-up (10 min)
+    • Side-by-side comparison
+    • When to use indexes
+    • Q&A and experiments
+
+QUICK START GUIDE
+════════════════════════════════════════════════════════════════
+
+For First-Time Setup:
+────────────────────────────────────────────────────────────────
+1. Build PostgreSQL:
+   ./runbook.sh
+
+2. Verify setup:
+   ./setup_demo.sh
+
+3. Read the guides:
+   README.md, QUERY_PATH_GUIDE.md
+
+For Simple Query Demo ("SELECT 1"):
+────────────────────────────────────────────────────────────────
+Terminal 1: ./build/bin/psql -d postgres
+Terminal 2: Open debug.sh in editor
+Terminal 3: cat INSTRUCTOR_GUIDE.txt
+
+Follow debug.sh step by step!
+
+For Complex Query Demo (with indexes):
+────────────────────────────────────────────────────────────────
+1. Load data:
+   ./setup_complex_demo.sh
+
+2. Terminal 1: ./build/bin/psql -d postgres
+   Terminal 2: Open debug_complex.sh in editor
+   Terminal 3: cat INSTRUCTOR_GUIDE_COMPLEX.txt
+
+3. Follow debug_complex.sh step by step!
+
+FILE ORGANIZATION
+════════════════════════════════════════════════════════════════
+
+pginternals/
+│
+├── Setup & Build
+│   ├── runbook.sh                    (Build PostgreSQL)
+│   ├── setup_demo.sh                 (Verify setup)
+│   └── setup_complex_demo.sh         (Load demo data)
+│
+├── Simple Query Demo ("SELECT 1")
+│   ├── debug.sh                      ★ Main script
+│   ├── INSTRUCTOR_GUIDE.txt          ★ Quick reference
+│   ├── QUERY_PATH_GUIDE.md           (Detailed guide)
+│   ├── CHEAT_SHEET.md                (Printable)
+│   ├── VISUAL_DIAGRAMS.md            (Whiteboard ref)
+│   └── test_query.sh                 (Quick test)
+│
+├── Complex Query Demo (Real-world)
+│   ├── debug_complex.sh              ★ Main script
+│   ├── INSTRUCTOR_GUIDE_COMPLEX.txt  ★ Quick reference
+│   ├── VISUAL_COMPARISON.md          (Diagrams)
+│   └── README_COMPLEX.md             (Complete guide)
+│
+├── Documentation
+│   ├── README.md                     (Project overview)
+│   └── THIS_FILE.txt                 (File guide)
+│
+├── Data
+│   ├── data.sql                      (SQL schema)
+│   └── data_populate.py              (Data generator)
+│
+└── PostgreSQL
+    ├── postgresql-17.6/              (Source code)
+    ├── build/                        (Binaries)
+    └── pgdata/                       (Data directory)
+
+PRINTING CHECKLIST
+════════════════════════════════════════════════════════════════
+
+For Simple Query Demo:
+  □ INSTRUCTOR_GUIDE.txt (1 page, both sides OK)
+  □ CHEAT_SHEET.md (2 pages recommended)
+
+For Complex Query Demo:
+  □ INSTRUCTOR_GUIDE_COMPLEX.txt (3-4 pages)
+  □ VISUAL_COMPARISON.md (optional, for slides)
+
+DIGITAL SCREENS SETUP
+════════════════════════════════════════════════════════════════
+
+Screen 1 (Main/Projector):
+  • Terminal with LLDB
+  • Terminal with psql
+  • Large font (18-24pt)
+
+Screen 2 (Instructor):
+  • debug.sh or debug_complex.sh (to copy commands)
+  • INSTRUCTOR_GUIDE.txt (quick reference)
+  • Notes/backup slides
+
+Screen 3 (Optional):
+  • PostgreSQL source code browser
+  • pg_stat_statements output
+  • Student questions document
+
+CUSTOMIZATION IDEAS
+════════════════════════════════════════════════════════════════
+
+Easy Modifications:
+  • Change query in debug_complex.sh to your use case
+  • Add more breakpoints for specific areas
+  • Create slides from VISUAL_COMPARISON.md
+  • Record demo as video for students
+  • Add more experiment queries
+
+Advanced Customization:
+  • Trace JOIN queries
+  • Show parallel query execution
+  • Demonstrate partition pruning
+  • Compare different index types
+  • Show JIT compilation effects
+
+TROUBLESHOOTING QUICK REF
+════════════════════════════════════════════════════════════════
+
+LLDB won't attach:
+  → sudo lldb -p <PID>
+
+Breakpoint not hit:
+  → br set -r ".*function_name.*"
+
+Can't see variables:
+  → Check: pg_config --configure
+  → Should have: --enable-debug
+
+Index not used:
+  → ANALYZE demo_pessoas;
+
+Different costs than expected:
+  → Normal! Explain why to students
+
+PostgreSQL won't start:
+  → Check: tail pgdata/server.log
+
+ADDITIONAL RESOURCES
+════════════════════════════════════════════════════════════════
+
+PostgreSQL Documentation:
+  • EXPLAIN: https://www.postgresql.org/docs/current/using-explain.html
+  • Indexes: https://www.postgresql.org/docs/current/indexes.html
+  • Planner: https://www.postgresql.org/docs/current/planner-optimizer.html
+
+Source Code:
+  • GitHub: https://github.com/postgres/postgres
+  • Doxygen: https://doxygen.postgresql.org/
+
+Books:
+  • "PostgreSQL 14 Internals" by Egor Rogov
+  • "The Art of PostgreSQL" by Dimitri Fontaine
+
+Online:
+  • The Internals of PostgreSQL: http://www.interdb.jp/pg/
+  • PostgreSQL Wiki: https://wiki.postgresql.org/
+
+TEACHING PHILOSOPHY
+════════════════════════════════════════════════════════════════
+
+These materials follow these principles:
+
+1. LEARN BY DOING
+   Students execute commands themselves
+   See real output, not just slides
+
+2. PROGRESSIVE COMPLEXITY
+   Start simple (SELECT 1)
+   Build to complex (real queries with indexes)
+
+3. VISUAL LEARNING
+   Diagrams and ASCII art
+   Draw on whiteboard
+   Show data structure evolution
+
+4. HANDS-ON EXPLORATION
+   Encourage experiments
+   "What if we change...?"
+   Let them break things safely
+
+5. REAL-WORLD RELEVANCE
+   Complex demo uses realistic query
+   Shows practical optimization
+   Explains when/why indexes matter
+
+FEEDBACK & IMPROVEMENTS
+════════════════════════════════════════════════════════════════
+
+After teaching, consider:
+  • What questions did students ask?
+  • Which parts were confusing?
+  • What experiments worked well?
+  • Where did you spend most time?
+  • What would you add/remove?
+
+Update the materials based on feedback!
+
+╔════════════════════════════════════════════════════════════════╗
+║              Everything is ready for teaching!                 ║
+╚════════════════════════════════════════════════════════════════╝
+
+Start with:
+  1. ./setup_demo.sh (verify setup)
+  2. Review debug.sh (simple query)
+  3. Keep INSTRUCTOR_GUIDE.txt visible
+  4. Teach the 8 stages of query execution
+  5. Then move to debug_complex.sh (advanced)
+
+Good luck! 🎓🐘

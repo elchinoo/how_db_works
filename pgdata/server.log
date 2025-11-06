@@ -1,0 +1,2 @@
+2025-11-06 10:28:53.525 -03 [57449] LOG:  redirecting log output to logging collector process
+2025-11-06 10:28:53.525 -03 [57449] HINT:  Future log output will appear in directory "log".

@@ -1,0 +1,216 @@
+╔════════════════════════════════════════════════════════════════╗
+║     PostgreSQL v17 Query Path - Teaching Walkthrough           ║
+║              Quick Reference for Instructors                    ║
+╚════════════════════════════════════════════════════════════════╝
+
+SETUP (Before Class)
+════════════════════════════════════════════════════════════════
+Terminal 1: ./build/bin/psql -d postgres
+Terminal 2: ps aux | grep postgres
+            lldb -p <PID>
+
+8 STAGES TO COVER
+════════════════════════════════════════════════════════════════
+
+┌─ STAGE 1: CONNECTION & QUERY RECEPTION ─────────────────────┐
+│ br set -n exec_simple_query                                  │
+│ cont                                                         │
+│ >>> In psql: SELECT 1;                                       │
+│                                                              │
+│ bt              # Show call stack                            │
+│ p query_string  # Show the SQL query                         │
+│ frame info      # Current location                           │
+│ source list     # Show source code                           │
+│                                                              │
+│ KEY POINT: Entry point for simple query protocol            │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ STAGE 2: PARSING (SQL → Parse Tree) ───────────────────────┐
+│ br set -n pg_parse_query                                     │
+│ cont                                                         │
+│                                                              │
+│ p query_string                                               │
+│ finish          # Let parser complete                        │
+│ p parsetree_list                                             │
+│ p (char*)nodeToString((Node*)parsetree_list)                 │
+│                                                              │
+│ KEY POINT: Converts text to syntax tree (no semantics yet)  │
+│ SHOW: RawStmt → SelectStmt → A_CONST structure              │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ STAGE 3: ANALYSIS (Parse Tree → Query Tree) ───────────────┐
+│ br set -n parse_analyze_fixedparams                          │
+│ cont                                                         │
+│                                                              │
+│ p (char*)nodeToString(((RawStmt*)parsetree)->stmt)           │
+│ finish          # Let analysis complete                      │
+│ p (char*)nodeToString((Node*)query)                          │
+│                                                              │
+│ KEY POINT: Semantic analysis, type checking                 │
+│ SHOW: A_CONST becomes Const with type info (INT4)           │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ STAGE 4: REWRITE (Apply Rules) ────────────────────────────┐
+│ br set -n QueryRewrite                                       │
+│ cont                                                         │
+│                                                              │
+│ p (char*)nodeToString((Node*)parsetree)                      │
+│ finish                                                       │
+│ p (char*)nodeToString((Node*)querytree_list)                 │
+│                                                              │
+│ KEY POINT: Applies views, rules, RLS                        │
+│ NOTE: For SELECT 1, no changes (no rules apply)             │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ STAGE 5: PLANNING (Query Tree → Execution Plan) ───────────┐
+│ br set -n pg_plan_queries                                    │
+│ cont                                                         │
+│ br set -n standard_planner                                   │
+│ cont                                                         │
+│                                                              │
+│ p (char*)nodeToString((Node*)parse)                          │
+│ finish                                                       │
+│ p (char*)nodeToString((Node*)result)                         │
+│ p result->planTree->type                                     │
+│ p result->planTree->startup_cost                             │
+│ p result->planTree->total_cost                               │
+│                                                              │
+│ KEY POINT: Cost-based optimization                          │
+│ SHOW: Result node chosen (cost: 0.01, no table access)      │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ STAGE 6: PORTAL CREATION ──────────────────────────────────┐
+│ br set -n PortalStart                                        │
+│ cont                                                         │
+│                                                              │
+│ p *portal                                                    │
+│ p portal->sourceText                                         │
+│ finish                                                       │
+│                                                              │
+│ KEY POINT: Creates execution context (like a cursor)        │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ STAGE 7: EXECUTION (Run the Plan) ─────────────────────────┐
+│ br set -n ExecutorRun                                        │
+│ cont                                                         │
+│                                                              │
+│ p *queryDesc                                                 │
+│ br set -n ExecutePlan                                        │
+│ cont                                                         │
+│                                                              │
+│ br set -n ExecResult                                         │
+│ cont                                                         │
+│ p (char*)nodeToString((Node*)pstate->ps.plan->targetlist)    │
+│ finish                                                       │
+│                                                              │
+│ br set -n printtup                                           │
+│ cont                                                         │
+│ finish                                                       │
+│                                                              │
+│ KEY POINT: Executes plan, produces tuples, formats output   │
+│ SHOW: Result node evaluates constant, creates tuple         │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ STAGE 8: CLEANUP ──────────────────────────────────────────┐
+│ br set -n ExecutorFinish                                     │
+│ cont                                                         │
+│ finish                                                       │
+│                                                              │
+│ br set -n ExecutorEnd                                        │
+│ cont                                                         │
+│ finish                                                       │
+│ cont            # Complete the query                         │
+│                                                              │
+│ KEY POINT: Frees memory, releases resources                 │
+└──────────────────────────────────────────────────────────────┘
+
+ESSENTIAL LLDB COMMANDS
+════════════════════════════════════════════════════════════════
+br set -n <func>        Set breakpoint at function
+br list                 List all breakpoints
+cont                    Continue execution
+next                    Step over (next line)
+step                    Step into function
+finish                  Run until function returns
+bt                      Show call stack (backtrace)
+frame info              Current frame information
+frame variable          Show all local variables
+source list             Show source code
+p <expr>                Print expression
+p (Type*)ptr            Cast and print
+up / down               Move up/down call stack
+quit                    Exit debugger
+
+POSTGRESQL-SPECIFIC COMMANDS
+════════════════════════════════════════════════════════════════
+p query_string                          # Show SQL
+p (char*)nodeToString((Node*)tree)      # Pretty-print any Node
+frame variable                          # See all locals
+p *(RawStmt*)parsetree                  # Dereference pointer
+p result->planTree->startup_cost        # Access struct members
+
+TEACHING POINTS TO EMPHASIZE
+════════════════════════════════════════════════════════════════
+Stage 1: ✓ This is where ALL queries start
+Stage 2: ✓ Grammar rules from gram.y
+Stage 3: ✓ Difference between syntax and semantics
+Stage 4: ✓ When would rules matter? (views, RLS)
+Stage 5: ✓ Why Result node? (no table = most efficient)
+         ✓ Cost-based optimization
+Stage 6: ✓ Portal = execution context
+Stage 7: ✓ Different node types for different operations
+Stage 8: ✓ Memory management
+
+THREE TREES VISUALIZATION
+════════════════════════════════════════════════════════════════
+Parse Tree        Query Tree           Plan Tree
+(syntax)          (semantics)          (execution)
+    ↓                 ↓                     ↓
+RawStmt           Query              PlannedStmt
+ └─SelectStmt      ├─commandType      └─Result
+    └─A_CONST      ├─targetList           ├─cost: 0.01
+     (value?)      │  └─Const              ├─rows: 1
+                   │   (INT4, 1)           └─targetlist
+                   └─rtable: []                └─Const(1)
+
+DEMO QUERIES (After SELECT 1)
+════════════════════════════════════════════════════════════════
+SELECT 1 + 1;                  # Expression evaluation
+SELECT now();                  # Function call
+SELECT * FROM pg_class LIMIT 1; # Table scan (SeqScan)
+EXPLAIN SELECT 1;              # Show plan without debug
+
+TROUBLESHOOTING
+════════════════════════════════════════════════════════════════
+Problem: Breakpoint not hit
+Fix: Check function name with: br list
+
+Problem: Can't see variables  
+Fix: Ensure compiled with -O0 -g3
+
+Problem: LLDB won't attach
+Fix: Try sudo lldb -p <PID>
+
+Problem: Lost in code
+Fix: Type 'bt' to see where you are
+
+TIMING GUIDE (60-minute lecture)
+════════════════════════════════════════════════════════════════
+00-05: Introduction & setup
+05-10: Stage 1-2 (Connection & Parsing)
+10-20: Stage 3-4 (Analysis & Rewrite)
+20-40: Stage 5 (Planning) ← Most important!
+40-50: Stage 6-8 (Execution & Cleanup)
+50-60: Q&A and try other queries
+
+REMEMBER
+════════════════════════════════════════════════════════════════
+• Pause after each stage for questions
+• Draw the three trees on whiteboard
+• Have backup screenshots ready
+• Keep this sheet visible!
+• "Let's set a breakpoint and see!" is always good
+
+╔════════════════════════════════════════════════════════════════╗
+║  Good luck with your presentation! 🎓                          ║
+╚════════════════════════════════════════════════════════════════╝

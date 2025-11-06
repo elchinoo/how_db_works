@@ -1,0 +1,432 @@
+╔════════════════════════════════════════════════════════════════╗
+║   PostgreSQL Complex Query - Instructor Quick Reference        ║
+║   With Indexes, Costs, and Optimization Comparison             ║
+╚════════════════════════════════════════════════════════════════╝
+
+QUERY TO TRACE
+════════════════════════════════════════════════════════════════
+SELECT id, nome, email
+FROM demo_pessoas
+WHERE status = 'ativo'
+  AND created_at >= now() - interval '30 days'
+ORDER BY created_at DESC
+LIMIT 10;
+
+SETUP CHECKLIST
+════════════════════════════════════════════════════════════════
+□ Load data: psql -d postgres -f data.sql
+□ Verify table: SELECT COUNT(*) FROM demo_pessoas;
+□ Terminal 1: psql connection
+□ Terminal 2: LLDB with script
+□ Have EXPLAIN output ready for comparison
+
+TWO-PART DEMO
+════════════════════════════════════════════════════════════════
+Part 1: WITHOUT indexes → Sequential Scan
+Part 2: WITH indexes → Index Scan (faster!)
+
+══════════════════════════════════════════════════════════════════
+PART 1: WITHOUT INDEX (Sequential Scan Path)
+══════════════════════════════════════════════════════════════════
+
+┌─ BREAKPOINTS TO SET ─────────────────────────────────────────┐
+│ br set -n exec_simple_query                                  │
+│ br set -n standard_planner                                   │
+│ br set -n create_seqscan_path    # Seq scan generation      │
+│ br set -n cost_seqscan           # Cost calculation          │
+│ br set -n create_sort_path       # Sort for ORDER BY        │
+│ br set -n ExecutorRun                                        │
+│ br set -n ExecSeqScan            # Scan execution            │
+│ br set -n ExecSort               # Sort execution            │
+│ cont                                                         │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT exec_simple_query ───────────────────────────────────────┐
+│ p query_string                   # Show full query           │
+│ cont                                                         │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT pg_parse_query ──────────────────────────────────────────┐
+│ finish                           # Let parser complete       │
+│ p (char*)nodeToString((Node*)parsetree_list)                 │
+│                                                              │
+│ POINT OUT IN PARSE TREE:                                     │
+│   • targetList: id, nome, email                             │
+│   • fromClause: demo_pessoas                                │
+│   • whereClause: status AND created_at conditions           │
+│   • sortClause: ORDER BY created_at DESC                    │
+│   • limitCount: 10                                          │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT standard_planner ────────────────────────────────────────┐
+│ p (char*)nodeToString((Node*)parse)                          │
+│ cont                             # Go to path generation     │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT create_seqscan_path ─────────────────────────────────────┐
+│ frame variable                                               │
+│ p (char*)rel->relname            # "demo_pessoas"           │
+│ cont                             # Go to costing             │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT cost_seqscan ────────────────────────────────────────────┐
+│ frame variable                                               │
+│ p path->startup_cost             # Cost to start            │
+│ p path->total_cost               # Total cost               │
+│ p baserel->tuples                # Estimated row count      │
+│ p baserel->pages                 # Number of pages          │
+│                                                              │
+│ EXPLAIN: Cost = pages × seq_page_cost + tuples × cpu_cost   │
+│          Must read ENTIRE table to find matching rows       │
+│                                                              │
+│ cont                                                         │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT create_sort_path ────────────────────────────────────────┐
+│ frame variable                                               │
+│ p path->total_cost               # Includes sort cost       │
+│                                                              │
+│ EXPLAIN: ORDER BY requires sorting all filtered rows        │
+│          Sort cost depends on number of rows                │
+│                                                              │
+│ finish                           # Exit function             │
+│ finish                           # Back to standard_planner  │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ FINAL PLAN (WITHOUT INDEX) ─────────────────────────────────┐
+│ p (char*)nodeToString((Node*)result)                         │
+│                                                              │
+│ p result->planTree->type         # T_Limit                  │
+│ p result->planTree->lefttree->type  # T_Sort                │
+│ p result->planTree->lefttree->lefttree->type  # T_SeqScan   │
+│                                                              │
+│ PLAN STRUCTURE:                                              │
+│   Limit (rows=10)                                            │
+│     └─ Sort (by created_at DESC)                            │
+│         └─ Seq Scan on demo_pessoas                         │
+│             Filter: status = 'ativo' AND created_at >= ...  │
+│                                                              │
+│ p result->planTree->total_cost   # Note this cost!          │
+│                                                              │
+│ TEACHING POINT:                                              │
+│   "Without index, must read entire table, filter, then sort"│
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT EXECUTION ───────────────────────────────────────────────┐
+│ cont                             # To ExecutorRun            │
+│ p (char*)nodeToString((Node*)queryDesc->plannedstmt)         │
+│                                                              │
+│ cont                             # To ExecSeqScan            │
+│ p node->ss.ss_currentRelation->rd_rel->relname               │
+│ p (char*)nodeToString((Node*)node->ss.ps.qual)  # Filter    │
+│                                                              │
+│ cont                             # To ExecSort               │
+│ frame variable                                               │
+│ p node->bounded                  # Limited sort optimization │
+│                                                              │
+│ cont                             # Complete query            │
+└──────────────────────────────────────────────────────────────┘
+
+══════════════════════════════════════════════════════════════════
+INTERLUDE: CREATE INDEXES
+══════════════════════════════════════════════════════════════════
+
+quit                               # Exit LLDB
+
+-- In psql, create indexes:
+CREATE INDEX idx_demo_pessoas_status ON demo_pessoas(status);
+CREATE INDEX idx_demo_pessoas_created_at ON demo_pessoas(created_at DESC);
+ANALYZE demo_pessoas;
+
+\d demo_pessoas                    # Show indexes
+
+-- Compare plans:
+EXPLAIN (ANALYZE, BUFFERS) [query];
+
+POINT OUT:
+  • Index on created_at DESC matches ORDER BY direction
+  • This eliminates the need for sorting!
+  • Index can be scanned in order
+
+══════════════════════════════════════════════════════════════════
+PART 2: WITH INDEX (Index Scan Path)
+══════════════════════════════════════════════════════════════════
+
+Re-attach LLDB to the same backend
+
+┌─ BREAKPOINTS TO SET ─────────────────────────────────────────┐
+│ br set -n standard_planner                                   │
+│ br set -n create_index_paths     # Index path generation    │
+│ br set -n cost_index             # Index cost calculation    │
+│ br set -n create_seqscan_path    # Still considers seq scan │
+│ br set -n ExecutorRun                                        │
+│ br set -n ExecIndexScan          # Index scan execution      │
+│ cont                                                         │
+└──────────────────────────────────────────────────────────────┘
+
+>>> Execute same query in psql
+
+┌─ AT standard_planner ────────────────────────────────────────┐
+│ cont                             # To path generation        │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ PATH GENERATION (Both Seq and Index) ───────────────────────┐
+│ # May hit create_seqscan_path first                          │
+│ p path->total_cost               # Seq scan cost            │
+│ # Note this value                                            │
+│                                                              │
+│ cont                             # To create_index_paths     │
+│                                                              │
+│ frame variable                                               │
+│ p rel->indexlist                 # Available indexes         │
+│                                                              │
+│ EXPLAIN: PostgreSQL considers ALL available indexes:        │
+│   1. idx_demo_pessoas_status                                │
+│   2. idx_demo_pessoas_created_at                            │
+│   3. Primary key on id                                      │
+│                                                              │
+│ cont                             # To cost calculation       │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT cost_index ──────────────────────────────────────────────┐
+│ frame variable                                               │
+│ p path->total_cost               # Index scan cost          │
+│                                                              │
+│ COMPARE COSTS:                                               │
+│   Seq Scan:   [higher value]                                │
+│   Index Scan: [lower value]                                 │
+│                                                              │
+│ EXPLAIN: Index scan is cheaper because:                     │
+│   • Only accesses matching rows (not entire table)          │
+│   • Pre-sorted by created_at DESC                           │
+│   • No separate sort step needed                            │
+│   • Can stop early due to LIMIT                             │
+│                                                              │
+│ finish                           # Exit to planner           │
+│ finish                                                       │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ FINAL PLAN (WITH INDEX) ────────────────────────────────────┐
+│ p (char*)nodeToString((Node*)result)                         │
+│                                                              │
+│ p result->planTree->type         # T_Limit                  │
+│ p result->planTree->lefttree->type  # T_IndexScan           │
+│                                                              │
+│ PLAN STRUCTURE:                                              │
+│   Limit (rows=10)                                            │
+│     └─ Index Scan using idx_demo_pessoas_created_at         │
+│         Index Cond: created_at >= (now() - '30 days')       │
+│         Filter: status = 'ativo'                            │
+│                                                              │
+│ KEY DIFFERENCES:                                             │
+│   ✓ No Sort node! (index already sorted)                    │
+│   ✓ Index Scan instead of Seq Scan                          │
+│   ✓ Much lower cost                                         │
+│                                                              │
+│ p result->planTree->total_cost   # Compare with Part 1!     │
+│                                                              │
+│ COST REDUCTION: Calculate percentage                         │
+└──────────────────────────────────────────────────────────────┘
+
+┌─ AT EXECUTION ───────────────────────────────────────────────┐
+│ cont                             # To ExecutorRun            │
+│ cont                             # To ExecIndexScan          │
+│                                                              │
+│ frame variable node                                          │
+│ p node->ss.ss_currentRelation->rd_rel->relname               │
+│ p node->iss_RelationDesc         # Index descriptor         │
+│                                                              │
+│ EXPLAIN: Index scan execution:                               │
+│   • Opens idx_demo_pessoas_created_at                       │
+│   • Scans in DESC order (pre-sorted!)                       │
+│   • Applies range: created_at >= ...                        │
+│   • Filters: status = 'ativo'                               │
+│   • Stops after 10 rows (early termination)                 │
+│                                                              │
+│ cont                             # Complete query            │
+└──────────────────────────────────────────────────────────────┘
+
+══════════════════════════════════════════════════════════════════
+SIDE-BY-SIDE COMPARISON
+══════════════════════════════════════════════════════════════════
+
+| Aspect           | Without Index      | With Index         |
+|------------------|--------------------|--------------------|
+| Plan Type        | SeqScan + Sort     | IndexScan          |
+| Nodes            | 3 (Limit/Sort/Scan)| 2 (Limit/Scan)     |
+| Sort Required    | YES                | NO                 |
+| Rows Scanned     | ALL rows           | Only needed rows   |
+| Cost             | [high]             | [low]              |
+| Execution Time   | [slow]             | [fast]             |
+| Buffer Usage     | Many pages         | Few pages          |
+
+══════════════════════════════════════════════════════════════════
+KEY TEACHING POINTS
+══════════════════════════════════════════════════════════════════
+
+1. COST-BASED OPTIMIZATION
+   ✓ PostgreSQL evaluates MULTIPLE plans
+   ✓ Compares costs, chooses cheapest
+   ✓ Cost units are arbitrary (not milliseconds)
+
+2. INDEX SELECTION
+   ✓ Considers all available indexes
+   ✓ Evaluates selectivity (how many rows match)
+   ✓ Factors in ORDER BY requirements
+   ✓ Can combine multiple indexes (Bitmap Scan)
+
+3. INDEX + ORDER BY SYNERGY
+   ✓ Index on created_at DESC matches ORDER BY
+   ✓ Eliminates separate sort step
+   ✓ Huge performance win!
+
+4. LIMIT OPTIMIZATION
+   ✓ "Bounded" execution
+   ✓ Index scan can stop early
+   ✓ Only fetches what's needed
+
+5. WHEN INDEX MIGHT NOT BE USED
+   ✓ Table too small (seq scan faster)
+   ✓ Query selects most rows (low selectivity)
+   ✓ Statistics out of date (run ANALYZE!)
+   ✓ Wrong data types (implicit casts)
+
+══════════════════════════════════════════════════════════════════
+EXPERIMENTS FOR STUDENTS
+══════════════════════════════════════════════════════════════════
+
+1. Change LIMIT value:
+   LIMIT 1      → Index scan (very selective)
+   LIMIT 100000 → Might switch to seq scan!
+
+2. Reverse ORDER BY:
+   ORDER BY created_at ASC  → Index backward scan
+   (Still uses index, just different direction)
+
+3. Remove ORDER BY:
+   → Still uses index for WHERE clause
+   → But different plan structure
+
+4. Add more WHERE conditions:
+   AND nome LIKE 'A%'  → Needs index on nome too?
+
+5. Composite index:
+   CREATE INDEX ON demo_pessoas(status, created_at DESC);
+   → Even better! Both filters use same index
+
+6. Index-only scan:
+   CREATE INDEX ON demo_pessoas(created_at DESC, status, id, nome, email);
+   → All columns in index = no heap access!
+   → Check visibility map
+
+7. Disable seq scan:
+   SET enable_seqscan = off;
+   → Forces index usage (for demonstration)
+
+8. Check actual statistics:
+   SELECT * FROM pg_stats WHERE tablename = 'demo_pessoas';
+   → See what planner knows about data distribution
+
+══════════════════════════════════════════════════════════════════
+ADVANCED TOPICS TO MENTION
+══════════════════════════════════════════════════════════════════
+
+• Bitmap Index Scan (OR conditions, multiple indexes)
+• Parallel Sequential Scan (large tables, multiple CPUs)
+• Partial Indexes (WHERE clause in index)
+• Expression Indexes (lower(email), etc.)
+• Index Skip Scan (PostgreSQL 17+)
+• Incremental Sort (PostgreSQL 13+)
+• BRIN indexes (block range indexes)
+• Covering indexes (INCLUDE clause)
+
+══════════════════════════════════════════════════════════════════
+USEFUL SQL FOR DEMO
+══════════════════════════════════════════════════════════════════
+
+-- Show execution time
+\timing on
+
+-- Detailed plan
+EXPLAIN (ANALYZE, VERBOSE, BUFFERS, COSTS) [query];
+
+-- Show index usage stats
+SELECT * FROM pg_stat_user_indexes 
+WHERE relname = 'demo_pessoas';
+
+-- Show table stats
+SELECT * FROM pg_stat_user_tables 
+WHERE relname = 'demo_pessoas';
+
+-- Force planner choices (for demo)
+SET enable_seqscan = off;      -- Force index
+SET enable_indexscan = off;    -- Force seq scan
+SET enable_sort = off;         -- Force presorted input
+RESET ALL;                     -- Reset to defaults
+
+-- Check query in cache
+SELECT query, calls, mean_exec_time 
+FROM pg_stat_statements 
+WHERE query LIKE '%demo_pessoas%';
+
+══════════════════════════════════════════════════════════════════
+TIMING GUIDE (90-minute session)
+══════════════════════════════════════════════════════════════════
+
+00-10: Setup, show data, explain query
+10-20: Part 1 - Parse, analyze query structure
+20-40: Part 1 - Planning without index (detailed)
+40-50: Part 1 - Execution (seq scan + sort)
+50-55: Create indexes, show new EXPLAIN
+55-75: Part 2 - Planning with index (comparison)
+75-85: Part 2 - Execution (index scan)
+85-90: Summary, Q&A, experiments
+
+══════════════════════════════════════════════════════════════════
+QUESTIONS TO ASK STUDENTS
+══════════════════════════════════════════════════════════════════
+
+1. Why did PostgreSQL choose index scan over seq scan?
+2. What would happen if we removed the ORDER BY clause?
+3. When would seq scan be BETTER than index scan?
+4. How does LIMIT affect the planner's decision?
+5. What if we had WHERE created_at = specific_date?
+6. Why is the index on created_at DESC (descending)?
+7. Could we use both indexes (status AND created_at)?
+8. What's the difference between Index Scan and Index Only Scan?
+
+══════════════════════════════════════════════════════════════════
+TROUBLESHOOTING
+══════════════════════════════════════════════════════════════════
+
+Problem: Index not used even after creation
+Fix: Run ANALYZE demo_pessoas; (update statistics)
+
+Problem: Can't see cost differences
+Fix: Ensure table has enough rows (load more data)
+
+Problem: Plan shows Bitmap Heap Scan instead
+Fix: This is also index usage! Explain the difference
+
+Problem: Breakpoint at create_index_paths not hit
+Fix: May be inlined; try 'br set -r ".*index.*path.*"'
+
+══════════════════════════════════════════════════════════════════
+BACKUP PLAN
+══════════════════════════════════════════════════════════════════
+
+If LLDB fails:
+  1. Use EXPLAIN (ANALYZE, BUFFERS) output
+  2. Show pg_stat_statements data
+  3. Use pgAdmin visual EXPLAIN
+  4. Demo with screenshots
+
+Keep these ready:
+  □ Screenshots of plans
+  □ Saved EXPLAIN outputs
+  □ Cost comparison table
+  □ Execution time comparisons
+
+╔════════════════════════════════════════════════════════════════╗
+║                Good luck with your presentation! 🎓            ║
+╚════════════════════════════════════════════════════════════════╝
